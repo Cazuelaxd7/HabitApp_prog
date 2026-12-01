@@ -1,13 +1,14 @@
-import { PagoDemo, PagosDemoService, errorPagoDemo } from '../../services/pagos-demo.service';
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, inject } from '@angular/core';
 import { Router, NavigationEnd } from '@angular/router';
-import { IonContent, AlertController } from '@ionic/angular';
+import { IonContent } from '@ionic/angular';
 import { Unsubscribe } from 'firebase/firestore';
 import { Subscription, filter } from 'rxjs';
 import { AuthService } from '../../core/auth.service';
 import { MultasService } from '../../services/multas.service';
-import { Multa } from '../../models/multa.model';
+import { PagoDemo, PagosDemoService, errorPagoDemo } from '../../services/pagos-demo.service';
+import { PagosService } from '../../services/pagos.service';
 import { WebpayService } from '../../services/webpay-service';
+import { Multa } from '../../models/multa.model';
 
 @Component({
   selector: 'app-multas',
@@ -18,21 +19,33 @@ import { WebpayService } from '../../services/webpay-service';
 })
 export class MultasPage implements OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
-
-  multas: Multa[] = [];
   private demo = inject(PagosDemoService);
   private webpay = inject(WebpayService);
+
+  multas: Multa[] = [];
   demos: PagoDemo[] = [];
   errorDemo = '';
+  mensaje = '';
+
+  // Modal de pago (igual al de gastos comunes)
+  modalAbierto = false;
+  procesando = false;
+  metodoSeleccionado: string | null = null;
+  multaEnProceso: Multa | null = null;
+  transferenciaEnviada = false;
+  banco: any = null;
+  referencia = '';
+
   private unsubDemo?: Unsubscribe;
+  private unsubBanco?: Unsubscribe;
   private unsub: Unsubscribe | null = null;
   private navSub?: Subscription;
 
   constructor(
     private router: Router,
-    private alertCtrl: AlertController,
     private authService: AuthService,
-    private multasService: MultasService
+    private multasService: MultasService,
+    private pagosService: PagosService
   ) {}
 
   ngOnInit() {
@@ -48,11 +61,13 @@ export class MultasPage implements OnInit, OnDestroy {
     this.unsub?.();
     this.navSub?.unsubscribe();
     this.unsubDemo?.();
+    this.unsubBanco?.();
   }
 
   private cargar() {
     this.unsub?.();
     this.unsubDemo?.();
+    this.unsubBanco?.();
     this.demos = [];
     this.unsub = null;
     this.multas = [];
@@ -60,7 +75,20 @@ export class MultasPage implements OnInit, OnDestroy {
 
     const uid = this.authService.getCurrentUser()?.uid;
     if (!uid) return;
-    this.unsubDemo = this.demo.escuchar(uid, lista => { this.demos = lista.filter(d => d.tipo === 'multa'); this.cdr.markForCheck(); }, e => { this.errorDemo = errorPagoDemo(e); this.cdr.markForCheck(); });
+
+    this.unsubBanco = this.pagosService.escucharBanco(cuenta => {
+      this.banco = cuenta;
+      this.cdr.markForCheck();
+    });
+
+    this.unsubDemo = this.demo.escuchar(
+      uid,
+      lista => {
+        this.demos = lista.filter(d => d.tipo === 'multa');
+        this.cdr.markForCheck();
+      },
+      e => { this.errorDemo = errorPagoDemo(e); this.cdr.markForCheck(); }
+    );
 
     this.unsub = this.multasService.escucharMisMultas(uid, (lista) => {
       this.multas = lista;
@@ -100,34 +128,91 @@ export class MultasPage implements OnInit, OnDestroy {
     this.router.navigateByUrl('/tabs/home');
   }
 
-  /** Confirma y lleva a la pasarela Webpay de demostracion. */
-  async pagar(multa: Multa) {
-    const alert = await this.alertCtrl.create({
-      header: 'Pagar multa',
-      message: `\u00BFPagar $${this.formatMonto(multa.monto)} por "${multa.motivo}" en HabitApp?`,
-      buttons: [
-        { text: 'Cancelar', role: 'cancel' },
-        {
-          text: 'Continuar',
-          handler: () => {
-            this.iniciarWebpay(multa.id);
-          },
-        },
-      ],
-    });
-    await alert.present();
+  /** Solicitud de transferencia asociada a una multa (si existe). */
+  solicitudDe(multaId: string): PagoDemo | undefined {
+    return this.demos.find(d => d.objetivo === multaId);
   }
 
-    private async iniciarWebpay(id: string) {
+  abrirModalPago(multa: Multa) {
+    this.multaEnProceso = { ...multa };
+    this.modalAbierto = true;
+    this.metodoSeleccionado = 'Webpay';
+    this.transferenciaEnviada = false;
+    this.referencia = '';
+    this.mensaje = '';
+    this.procesando = false;
+  }
+
+  cerrarModal() {
+    if (this.procesando) return;
+    this.modalAbierto = false;
+    this.metodoSeleccionado = null;
+    this.multaEnProceso = null;
+    this.transferenciaEnviada = false;
+  }
+
+  seleccionarMetodo(metodo: string) {
+    this.metodoSeleccionado = metodo;
+  }
+
+  async copiarBanco(cuenta: Record<string, string>) {
+    const texto =
+      `Titular: ${cuenta['titular']}\n` +
+      `RUT: ${cuenta['rut']}\n` +
+      `Banco: ${cuenta['banco']}\n` +
+      `Tipo: ${cuenta['tipo']}\n` +
+      `Cuenta: ${cuenta['cuenta']}\n` +
+      `Correo: ${cuenta['correo']}`;
     try {
-      await this.webpay.pagar('multa', id);
+      if (!navigator.clipboard) throw new Error('Portapapeles no disponible');
+      await navigator.clipboard.writeText(texto);
+      this.mensaje = 'Datos bancarios copiados.';
+    } catch {
+      this.mensaje = 'No se pudo copiar. Selecciona y copia los datos manualmente.';
+    }
+    this.cdr.markForCheck();
+  }
+
+  async confirmarPago() {
+    const multa = this.multaEnProceso;
+    if (!multa || this.procesando) return;
+
+    if (this.metodoSeleccionado === 'Webpay') {
+      this.procesando = true;
+      this.mensaje = '';
+      try {
+        await this.webpay.pagar('multa', multa.id);
+      } catch (e) {
+        this.procesando = false;
+        this.mensaje = e instanceof Error ? e.message : 'No se pudo iniciar el pago.';
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+
+    if (this.metodoSeleccionado !== 'Transferencia') return;
+
+    this.procesando = true;
+    this.mensaje = '';
+    try {
+      const concepto = await this.demo.concepto('multa', multa.id);
+      if (concepto.monto !== multa.monto) {
+        throw new Error('El cobro cambió. Cierra y vuelve a abrir el pago.');
+      }
+      const resultado = await this.demo.registrar(
+        concepto, 'Transferencia demo', 'en_revision', this.referencia
+      );
+      this.transferenciaEnviada = true;
+      this.mensaje = resultado.estado === 'en_revision'
+        ? 'Solicitud enviada al administrador.'
+        : resultado.estado === 'rechazado'
+          ? 'La solicitud anterior fue rechazada. Puedes volver a intentarlo.'
+          : 'Esta multa ya tiene un pago aprobado.';
     } catch (e) {
-      const a = await this.alertCtrl.create({
-        header: 'No se pudo iniciar el pago',
-        message: e instanceof Error ? e.message : 'Intenta nuevamente.',
-        buttons: ['OK'],
-      });
-      await a.present();
+      this.mensaje = errorPagoDemo(e);
+    } finally {
+      this.procesando = false;
+      this.cdr.markForCheck();
     }
   }
 }

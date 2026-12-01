@@ -27,7 +27,11 @@
       </div>
       <div class="mu-side">
         <strong>${{ formatMonto(m.monto) }}</strong>
-        <button type="button" class="mu-pay" (click)="pagar(m)">Pagar</button>
+        @if (solicitudDe(m.id)?.estado === 'en_revision') {
+          <span class="mu-rev">En revisión</span>
+        } @else {
+          <button type="button" class="mu-pay" (click)="abrirModalPago(m)">Pagar</button>
+        }
       </div>
     </div>
   }
@@ -50,4 +54,152 @@
   }
 
   @if (errorDemo) { <p role="alert">{{ errorDemo }}</p> }
+
+  @if (mensaje && !modalAbierto) { <p role="status">{{ mensaje }}</p> }
+
+  <!-- MODAL DE PAGO (igual al de gastos comunes) -->
+  @if (modalAbierto) {
+    <div class="hb-modal-overlay" (click)="cerrarModal()">
+      <div
+        class="hb-modal-sheet pago-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pago-titulo"
+        (click)="$event.stopPropagation()"
+        (keydown.escape)="cerrarModal()"
+      >
+        <header class="pago-header">
+          <div>
+            <h2 id="pago-titulo">
+              {{ transferenciaEnviada ? 'Transferencia informada' : 'Pagar multa' }}
+            </h2>
+            <p>{{ multaEnProceso?.motivo }}</p>
+          </div>
+
+          <button
+            class="hb-modal-close"
+            type="button"
+            aria-label="Cerrar pago"
+            (click)="cerrarModal()"
+            [disabled]="procesando"
+          >×</button>
+        </header>
+
+        <div class="pago-body">
+
+          @if (mensaje) { <p role="status">{{ mensaje }}</p> }
+
+          @if (!procesando && !transferenciaEnviada) {
+
+            <div class="amount-box">
+              <span>Total a pagar</span>
+              <strong>${{ formatMonto(multaEnProceso?.monto || 0) }}</strong>
+            </div>
+
+            <span class="method-label">Método de pago</span>
+
+            <div class="payment-methods">
+              <button
+                type="button"
+                class="method-card"
+                [class.selected]="metodoSeleccionado === 'Webpay'"
+                [attr.aria-pressed]="metodoSeleccionado === 'Webpay'"
+                (click)="seleccionarMetodo('Webpay')"
+              >
+                <span class="method-icon">💳</span>
+                <span>Pago en línea</span>
+              </button>
+
+              <button
+                type="button"
+                class="method-card"
+                [class.selected]="metodoSeleccionado === 'Transferencia'"
+                [attr.aria-pressed]="metodoSeleccionado === 'Transferencia'"
+                (click)="seleccionarMetodo('Transferencia')"
+              >
+                <span class="method-icon">🏦</span>
+                <span>Transferencia</span>
+              </button>
+            </div>
+
+            @if (metodoSeleccionado === 'Transferencia') {
+              <section class="datos-transferencia">
+                @if (banco; as cuenta) {
+                  <header class="transferencia-header">
+                    <h3>Cuenta configurada por administración</h3>
+                    <button class="copiar-banco" type="button" (click)="copiarBanco(cuenta)">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none"
+                           stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <rect x="8" y="8" width="12" height="12" rx="2"></rect>
+                        <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path>
+                      </svg>
+                      Copiar datos
+                    </button>
+                  </header>
+
+                  <dl>
+                    <dt>Titular</dt><dd>{{ cuenta.titular }}</dd>
+                    <dt>RUT</dt><dd>{{ cuenta.rut }}</dd>
+                    <dt>Banco</dt><dd>{{ cuenta.banco }}</dd>
+                    <dt>Tipo de cuenta</dt><dd>{{ cuenta.tipo }}</dd>
+                    <dt>Número</dt><dd>{{ cuenta.cuenta }}</dd>
+                    <dt>Correo</dt><dd>{{ cuenta.correo }}</dd>
+                  </dl>
+
+                  <label for="referencia-banco">Referencia de la operación</label>
+                  <input
+                    id="referencia-banco"
+                    #refBanco
+                    [value]="referencia"
+                    (input)="referencia = refBanco.value"
+                    maxlength="80"
+                    placeholder="Ej. 12345678"
+                    autocomplete="off"
+                  >
+                } @else {
+                  <p>Administración aún no ha configurado una cuenta.</p>
+                }
+              </section>
+            }
+          }
+
+          @if (procesando) {
+            <div class="processing-state">
+              <div class="spinner"></div>
+              <p>Procesando pago con {{ metodoSeleccionado }}...</p>
+            </div>
+          }
+
+          @if (transferenciaEnviada && !procesando) {
+            <p class="webpay-aviso">
+              Administración revisará la solicitud. La multa se marcará como pagada al aprobarla.
+            </p>
+          }
+        </div>
+
+        @if (!procesando) {
+          <footer class="pago-footer">
+            @if (!transferenciaEnviada) {
+              <button
+                class="primary-button"
+                type="button"
+                [disabled]="
+                  !metodoSeleccionado ||
+                  (metodoSeleccionado === 'Transferencia' &&
+                    (!banco || referencia.trim().length < 4))
+                "
+                (click)="confirmarPago()"
+              >
+                {{ metodoSeleccionado === 'Webpay' ? 'Continuar al pago' : 'Informar transferencia' }}
+              </button>
+            } @else {
+              <button class="primary-button" type="button" (click)="cerrarModal()">
+                Entendido
+              </button>
+            }
+          </footer>
+        }
+      </div>
+    </div>
+  }
 </ion-content>
